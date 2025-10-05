@@ -1,157 +1,179 @@
 # SageMaker Object Detection Pipeline - Usage Guide
 
-This comprehensive guide walks you through using the end-to-end SageMaker object detection pipeline.
+## Quick Start
 
-## 🚀 Quick Start
+Follow these steps to get your object detection pipeline up and running:
 
-### Prerequisites
-
-1. **AWS Account** with SageMaker access
-2. **Docker** installed (for container building)
-3. **AWS CLI** configured
-4. **Python 3.8+** with required dependencies
-
-### Installation
+### 1. Prerequisites
 
 ```bash
-# Clone or navigate to the project directory
-cd sagemaker-object-detection
-
 # Install dependencies
 pip install -r requirements.txt
 
 # Configure AWS credentials
 aws configure
+
+# Set up your IAM role with SageMaker permissions
+export SAGEMAKER_ROLE="arn:aws:iam::YOUR_ACCOUNT:role/SageMakerExecutionRole"
 ```
 
-## 📋 Step-by-Step Pipeline Execution
+### 2. Prepare Your Data
 
-### Step 1: Data Preparation
-
-#### Option A: Use Sample Data (for testing)
 ```bash
-# Create sample dataset
-python scripts/prepare_data.py --dataset-path ./data/sample --create-sample --upload-s3 --s3-bucket your-bucket-name
-```
+# Option A: Create sample dataset for testing
+python scripts/prepare_data.py --create-sample --dataset-path ./data/sample
 
-#### Option B: Use Your Own Dataset
-```bash
-# Prepare your COCO format dataset
+# Option B: Use your own COCO dataset
 python scripts/prepare_data.py \
-    --dataset-path /path/to/your/images \
-    --annotations /path/to/annotations.json \
-    --output-dir ./processed_data \
-    --upload-s3 \
-    --s3-bucket your-bucket-name \
-    --train-ratio 0.8
+  --dataset-path /path/to/your/images \
+  --annotations /path/to/annotations.json \
+  --output-dir ./processed_data \
+  --upload-s3 \
+  --s3-bucket your-bucket-name
 ```
 
-### Step 2: Build Docker Container
+### 3. Build Docker Container
 
 ```bash
 cd docker
-chmod +x build.sh
 ./build.sh
-cd ..
 ```
 
-This will:
-- Build the training container with YOLOv8 and PyTorch
-- Push to Amazon ECR
-- Save the image URI for training
+### 4. Run Complete Pipeline
 
-### Step 3: Configure Training
-
-Edit `config/training_config.yaml` to customize:
-- Instance types and counts
-- Hyperparameters
-- Training duration
-- Hyperparameter tuning settings
-
-### Step 4: Run Training Pipeline
-
-#### Option A: Complete Pipeline
 ```bash
 # Run end-to-end pipeline
 python scripts/run_pipeline.py \
-    --data-path s3://your-bucket/datasets/object-detection \
-    --config config/training_config.yaml
+  --data-path ./processed_data \
+  --config config/training_config.yaml
 ```
 
-#### Option B: Training Only
-```bash
-# Run training without deployment
-python scripts/run_pipeline.py \
-    --data-path s3://your-bucket/datasets/object-detection \
-    --no-deploy
-```
-
-### Step 5: Deploy Model
+### 5. Deploy Model
 
 ```bash
-# Deploy trained model to real-time endpoint
+# Deploy trained model
 python scripts/deploy_model.py \
-    --training-job object-detection-YYYY-MM-DD-HH-MM-SS \
-    --deployment-type real-time \
-    --test
+  --training-job your-training-job-name \
+  --deployment-type real-time \
+  --test
 ```
 
-### Step 6: Setup Monitoring
+### 6. Setup Monitoring
 
 ```bash
 # Setup comprehensive monitoring
 python scripts/setup_monitoring.py \
-    --endpoint-name object-detection-endpoint \
-    --setup-all
+  --endpoint-name object-detection-endpoint \
+  --email your-email@example.com \
+  --baseline-data s3://your-bucket/baseline/data.csv
 ```
 
-## 📊 Using Jupyter Notebooks
+## Detailed Workflows
 
-Interactive notebooks are provided for detailed exploration:
+### Training Workflow
 
-### 1. Data Preparation Notebook
+1. **Data Preparation**:
+   ```bash
+   python scripts/prepare_data.py \
+     --dataset-path ./raw_data \
+     --annotations ./raw_data/annotations.json \
+     --output-dir ./processed_data \
+     --train-ratio 0.8 \
+     --upload-s3 \
+     --s3-bucket your-sagemaker-bucket
+   ```
+
+2. **Model Training**:
+   ```bash
+   python scripts/run_pipeline.py \
+     --data-path s3://your-bucket/datasets/object-detection \
+     --config config/training_config.yaml \
+     --no-deploy
+   ```
+
+3. **Hyperparameter Tuning** (optional):
+   - Edit `config/training_config.yaml`
+   - Set `hyperparameter_tuning.enabled: true`
+   - Configure tunable parameters
+   - Run training pipeline
+
+### Deployment Workflows
+
+#### Real-time Inference
 ```bash
-jupyter notebook notebooks/01_data_preparation.ipynb
+python scripts/deploy_model.py \
+  --training-job object-detection-2024-01-15-10-30-45 \
+  --deployment-type real-time \
+  --endpoint-name my-detection-endpoint \
+  --test
 ```
-- Load and validate datasets
-- Visualize annotations
-- Convert to COCO format
-- Upload to S3
 
-### 2. Model Training Notebook
+#### Batch Transform
 ```bash
-jupyter notebook notebooks/02_model_training.ipynb
+python scripts/deploy_model.py \
+  --model-data s3://bucket/model/model.tar.gz \
+  --deployment-type batch \
+  --batch-input s3://bucket/batch-input/ \
+  --batch-output s3://bucket/batch-output/
 ```
-- Configure training parameters
-- Monitor training progress
-- Analyze training metrics
-- Run hyperparameter tuning
 
-## 🔧 Configuration Options
+#### Serverless Inference
+```bash
+python scripts/deploy_model.py \
+  --training-job object-detection-2024-01-15-10-30-45 \
+  --deployment-type serverless \
+  --endpoint-name serverless-detection
+```
+
+### Monitoring Workflows
+
+#### Setup Complete Monitoring
+```bash
+python scripts/setup_monitoring.py \
+  --endpoint-name object-detection-endpoint \
+  --email alerts@yourcompany.com \
+  --baseline-data s3://bucket/monitoring/baseline.csv \
+  --ground-truth s3://bucket/monitoring/ground-truth.csv
+```
+
+#### Generate Reports
+```bash
+python scripts/setup_monitoring.py \
+  --endpoint-name object-detection-endpoint \
+  --report
+```
+
+#### Cleanup Monitoring
+```bash
+python scripts/setup_monitoring.py \
+  --endpoint-name object-detection-endpoint \
+  --cleanup
+```
+
+## Configuration Guide
 
 ### Training Configuration (`config/training_config.yaml`)
 
-Key parameters to customize:
+Key parameters to adjust:
 
 ```yaml
 # Instance Configuration
 compute:
   instance_type: "ml.g4dn.xlarge"  # GPU instance
-  instance_count: 1
-  volume_size_gb: 30
+  instance_count: 1               # Number of instances
 
-# Model Parameters
+# Model Configuration
 hyperparameters:
-  model_size: "yolov8n.pt"  # n, s, m, l, x
-  epochs: 100
-  batch_size: 16
-  lr0: 0.01  # Learning rate
-  
+  model_size: "yolov8n.pt"       # Model size: n, s, m, l, x
+  epochs: 100                     # Training epochs
+  batch_size: 16                  # Batch size
+  lr0: 0.01                      # Learning rate
+
 # Hyperparameter Tuning
 hyperparameter_tuning:
-  enabled: false  # Set to true for automatic tuning
-  max_jobs: 20
-  strategy: "Bayesian"
+  enabled: true                   # Enable/disable tuning
+  max_jobs: 20                   # Maximum tuning jobs
+  objective_metric: "validation:mAP_0.5"
 ```
 
 ### Deployment Configuration (`config/deployment_config.yaml`)
@@ -178,47 +200,16 @@ model_monitor:
     schedule_expression: "cron(0 * * * ? *)"  # Hourly
 ```
 
-## 🎯 Deployment Types
+## API Usage Examples
 
-### 1. Real-time Inference
-```bash
-python scripts/deploy_model.py \
-    --training-job your-training-job-name \
-    --deployment-type real-time \
-    --endpoint-name my-detection-endpoint
-```
-
-### 2. Batch Transform
-```bash
-python scripts/deploy_model.py \
-    --training-job your-training-job-name \
-    --deployment-type batch \
-    --batch-input s3://bucket/input/ \
-    --batch-output s3://bucket/output/
-```
-
-### 3. Serverless Inference
-```bash
-python scripts/deploy_model.py \
-    --training-job your-training-job-name \
-    --deployment-type serverless
-```
-
-### 4. Asynchronous Inference
-```bash
-python scripts/deploy_model.py \
-    --training-job your-training-job-name \
-    --deployment-type async
-```
-
-## 📡 Making Predictions
-
-### Real-time Endpoint
+### Real-time Inference
 
 ```python
 import boto3
-import json
 import base64
+import json
+from PIL import Image
+import io
 
 # Initialize SageMaker runtime
 runtime = boto3.client('sagemaker-runtime')
@@ -248,219 +239,121 @@ response = runtime.invoke_endpoint(
 result = json.loads(response['Body'].read().decode())
 predictions = result['predictions']
 
+print(f"Found {len(predictions)} objects:")
 for pred in predictions:
-    print(f"Class: {pred['class_name']}")
-    print(f"Confidence: {pred['confidence']:.2f}")
-    print(f"Bbox: {pred['bbox']}")
+    print(f"- {pred['class_name']}: {pred['confidence']:.2f}")
 ```
 
-### Batch Transform
-
-1. Upload images to S3:
-```bash
-aws s3 sync ./test_images/ s3://your-bucket/batch-input/
-```
-
-2. Run batch transform:
-```bash
-python scripts/deploy_model.py \
-    --model-name your-model-name \
-    --deployment-type batch \
-    --batch-input s3://your-bucket/batch-input/ \
-    --batch-output s3://your-bucket/batch-output/
-```
-
-3. Download results:
-```bash
-aws s3 sync s3://your-bucket/batch-output/ ./results/
-```
-
-## 📈 Monitoring and Optimization
-
-### CloudWatch Metrics
-
-Monitor these key metrics:
-- **Invocations**: Request volume
-- **ModelLatency**: Response time
-- **Invocation4XXErrors**: Client errors
-- **Invocation5XXErrors**: Server errors
-
-### Model Performance Monitoring
-
-```bash
-# Generate monitoring report
-python -c "
-from src.monitoring.model_monitor import ObjectDetectionMonitor
-import sagemaker
-
-monitor = ObjectDetectionMonitor(sagemaker.get_execution_role())
-report = monitor.generate_monitoring_report('your-endpoint-name')
-print(report)
-"
-```
-
-### Auto Scaling
-
-Configure auto scaling based on:
-- CPU utilization
-- Request volume
-- Custom metrics
-
-### Cost Optimization
-
-1. **Instance Selection**:
-   - Use GPU instances (g4dn) for training
-   - Consider CPU instances for inference if acceptable latency
-   - Use Spot instances for training (cost savings)
-
-2. **Endpoint Optimization**:
-   - Enable auto scaling to scale down during low usage
-   - Consider serverless inference for sporadic usage
-   - Use multi-model endpoints for multiple models
-
-## 🔍 Troubleshooting
-
-### Common Issues
-
-#### 1. Docker Build Fails
-```bash
-# Check Docker daemon is running
-docker info
-
-# Login to ECR manually
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin account-id.dkr.ecr.us-east-1.amazonaws.com
-```
-
-#### 2. Training Job Fails
-- Check CloudWatch logs in SageMaker console
-- Verify data format and S3 paths
-- Ensure sufficient instance resources
-
-#### 3. Endpoint Deployment Fails
-- Check model artifacts in S3
-- Verify IAM permissions
-- Check instance limits
-
-#### 4. Prediction Errors
-- Validate input format (base64 encoded images)
-- Check image size limits
-- Verify endpoint is InService
-
-### Debugging Commands
-
-```bash
-# Check SageMaker training jobs
-aws sagemaker list-training-jobs --sort-by CreationTime --sort-order Descending
-
-# Check endpoints
-aws sagemaker list-endpoints
-
-# View CloudWatch logs
-aws logs describe-log-groups --log-group-name-prefix /aws/sagemaker/TrainingJobs
-
-# Test endpoint
-python scripts/deploy_model.py \
-    --model-name your-model \
-    --deployment-type real-time \
-    --test \
-    --test-image path/to/test/image.jpg
-```
-
-## 📚 Advanced Usage
-
-### Custom Datasets
-
-1. **Prepare COCO format annotations**:
-```json
-{
-  "images": [{"id": 1, "file_name": "image.jpg", "width": 640, "height": 480}],
-  "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [x, y, width, height]}],
-  "categories": [{"id": 1, "name": "class_name"}]
-}
-```
-
-2. **Custom training script modifications**:
-- Edit `src/training/train.py` for custom logic
-- Modify Docker requirements for additional dependencies
-- Update configuration files for new parameters
-
-### Multi-GPU Training
-
-```yaml
-# In training_config.yaml
-compute:
-  instance_type: "ml.p3.8xlarge"  # Multiple GPUs
-  instance_count: 2  # Distributed training
-
-hyperparameters:
-  batch_size: 32  # Increase for multiple GPUs
-```
-
-### Model Registry Integration
+### Batch Processing
 
 ```python
-from sagemaker.model import Model
-from sagemaker.model_package import ModelPackage
+import boto3
 
-# Register model in registry
-model_package = ModelPackage(
-    role=role,
-    model_data=model_artifacts_uri,
-    image_uri=image_uri,
-    model_package_group_name="object-detection-models"
+# Initialize SageMaker
+sagemaker_client = boto3.client('sagemaker')
+
+# Start batch transform job
+response = sagemaker_client.create_transform_job(
+    TransformJobName='object-detection-batch-job',
+    ModelName='object-detection-model',
+    TransformInput={
+        'DataSource': {
+            'S3DataSource': {
+                'S3DataType': 'S3Prefix',
+                'S3Uri': 's3://your-bucket/batch-input/'
+            }
+        },
+        'ContentType': 'application/x-image',
+        'SplitType': 'None'
+    },
+    TransformOutput={
+        'S3OutputPath': 's3://your-bucket/batch-output/'
+    },
+    TransformResources={
+        'InstanceType': 'ml.g4dn.xlarge',
+        'InstanceCount': 1
+    }
 )
 ```
 
-## 🎯 Best Practices
+## Troubleshooting
+
+### Common Issues
+
+1. **Docker Build Fails**:
+   ```bash
+   # Check ECR permissions
+   aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ACCOUNT.dkr.ecr.us-east-1.amazonaws.com
+   
+   # Verify IAM role has ECR permissions
+   ```
+
+2. **Training Job Fails**:
+   ```bash
+   # Check training job logs
+   aws sagemaker describe-training-job --training-job-name YOUR_JOB_NAME
+   
+   # View CloudWatch logs
+   aws logs get-log-events --log-group-name /aws/sagemaker/TrainingJobs --log-stream-name YOUR_JOB_NAME/algo-1-1234567890
+   ```
+
+3. **Endpoint Deployment Issues**:
+   ```bash
+   # Check endpoint status
+   aws sagemaker describe-endpoint --endpoint-name YOUR_ENDPOINT_NAME
+   
+   # View endpoint logs
+   aws logs describe-log-streams --log-group-name /aws/sagemaker/Endpoints/YOUR_ENDPOINT_NAME
+   ```
+
+### Performance Optimization
+
+1. **Training Speed**:
+   - Use larger instance types (ml.g4dn.2xlarge, ml.g4dn.4xlarge)
+   - Increase batch size if memory allows
+   - Enable distributed training for large datasets
+
+2. **Inference Latency**:
+   - Use GPU instances (ml.g4dn.xlarge)
+   - Optimize batch size for throughput
+   - Consider model compression techniques
+
+3. **Cost Optimization**:
+   - Use Spot instances for training
+   - Enable auto-scaling for endpoints
+   - Use serverless inference for sporadic workloads
+
+## Best Practices
 
 ### Data Management
-1. **Use consistent naming conventions**
-2. **Version your datasets**
-3. **Store processed data in S3**
-4. **Validate annotations before training**
+- Use S3 for data storage with appropriate prefixes
+- Implement data versioning
+- Validate data quality before training
+- Monitor data drift in production
 
-### Training Optimization
-1. **Start with small model sizes (yolov8n)**
-2. **Use transfer learning with pretrained weights**
-3. **Monitor training metrics in real-time**
-4. **Use hyperparameter tuning for optimization**
+### Model Development
+- Start with pre-trained models
+- Use hyperparameter tuning for optimization
+- Implement proper validation strategies
+- Version control your models
 
-### Deployment Strategy
-1. **Test with sample data first**
-2. **Use blue/green deployment for production**
-3. **Enable monitoring and alarms**
-4. **Set up auto scaling for cost efficiency**
+### Deployment
+- Test models thoroughly before production
+- Implement gradual rollout strategies
+- Monitor model performance continuously
+- Set up proper alerting
 
 ### Security
-1. **Use IAM roles with minimum permissions**
-2. **Enable encryption at rest and in transit**
-3. **Use VPC endpoints for private communication**
-4. **Monitor access logs regularly**
+- Use IAM roles with minimal permissions
+- Enable encryption in transit and at rest
+- Implement VPC endpoints for private communication
+- Regularly audit access logs
 
-## 📞 Support
+## Support and Resources
 
-### Resources
-- **AWS SageMaker Documentation**: [docs.aws.amazon.com/sagemaker](https://docs.aws.amazon.com/sagemaker)
-- **YOLOv8 Documentation**: [docs.ultralytics.com](https://docs.ultralytics.com)
-- **PyTorch Documentation**: [pytorch.org/docs](https://pytorch.org/docs)
+- **Documentation**: See `notebooks/` for detailed examples
+- **Configuration**: Check `config/` directory for all settings
+- **Monitoring**: Use CloudWatch dashboards and alarms
+- **Logs**: Available in CloudWatch Logs for all components
 
-### Getting Help
-1. Check CloudWatch logs for detailed error messages
-2. Review SageMaker console for job status and details
-3. Use AWS support for infrastructure issues
-4. Consult ultralytics documentation for model-specific questions
-
----
-
-## 🎉 Conclusion
-
-This pipeline provides a production-ready solution for object detection training and deployment on AWS SageMaker. The modular design allows for easy customization and scaling based on your specific requirements.
-
-Key benefits:
-- **End-to-end automation** from data to deployment
-- **Docker containerization** for reproducibility
-- **Comprehensive monitoring** for production usage
-- **Flexible deployment options** for different use cases
-- **Cost optimization** through auto scaling and spot instances
-
-Happy detecting! 🔍
+For issues and feature requests, please check the project documentation or create an issue in the repository.

@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """
-Setup comprehensive monitoring for SageMaker Object Detection endpoints.
-Creates data quality monitors, model quality monitors, and CloudWatch alarms.
+Setup monitoring for SageMaker Object Detection Pipeline.
+Creates monitoring schedules, alarms, and dashboards.
 """
 
 import argparse
-import boto3
 import yaml
 import json
-import sys
-from pathlib import Path
+import boto3
 import logging
+from pathlib import Path
+from datetime import datetime, timedelta
+from typing import Dict, List
+import sys
 
 # Add src to path
 sys.path.append(str(Path(__file__).parent.parent / "src"))
 
-from monitoring.model_monitor import ObjectDetectionMonitor, create_monitoring_dashboard
+import sagemaker
+from monitoring.model_monitor import ObjectDetectionModelMonitor
 
 # Configure logging
 logging.basicConfig(
@@ -25,261 +28,170 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Setup monitoring for SageMaker Object Detection endpoint")
-    parser.add_argument("--endpoint-name", type=str, required=True,
-                       help="Name of the SageMaker endpoint to monitor")
-    parser.add_argument("--config", type=str, default="config/deployment_config.yaml",
-                       help="Path to deployment configuration file")
-    parser.add_argument("--region", type=str, default="us-east-1",
-                       help="AWS region")
-    parser.add_argument("--bucket", type=str,
-                       help="S3 bucket for monitoring data (default: SageMaker default bucket)")
-    parser.add_argument("--baseline-data", type=str,
-                       help="S3 URI to baseline dataset for data quality monitoring")
-    parser.add_argument("--ground-truth-data", type=str,
-                       help="S3 URI to ground truth data for model quality monitoring")
-    parser.add_argument("--setup-data-capture", action="store_true",
-                       help="Setup data capture for the endpoint")
-    parser.add_argument("--setup-data-quality", action="store_true",
-                       help="Setup data quality monitoring")
-    parser.add_argument("--setup-model-quality", action="store_true",
-                       help="Setup model quality monitoring")
-    parser.add_argument("--setup-alarms", action="store_true",
-                       help="Setup CloudWatch alarms")
-    parser.add_argument("--setup-dashboard", action="store_true",
-                       help="Setup CloudWatch dashboard")
-    parser.add_argument("--setup-all", action="store_true",
-                       help="Setup all monitoring components")
-    parser.add_argument("--sampling-percentage", type=int, default=100,
-                       help="Data capture sampling percentage (default: 100)")
+class MonitoringSetup:
+    """Setup comprehensive monitoring for object detection models."""
     
-    args = parser.parse_args()
+    def __init__(self, config_path: str, region: str = 'us-east-1'):
+        self.region = region
+        
+        # Load configuration
+        with open(config_path, 'r') as f:
+            self.config = yaml.safe_load(f)
+        
+        # Initialize AWS services
+        self.session = sagemaker.Session(boto3.Session(region_name=region))
+        self.role = sagemaker.get_execution_role()
+        self.cloudwatch_client = boto3.client('cloudwatch', region_name=region)
+        self.sns_client = boto3.client('sns', region_name=region)
+        
+        # Initialize model monitor
+        self.model_monitor = ObjectDetectionModelMonitor(self.role, region)
+        
+        # Get account info
+        sts = boto3.client('sts', region_name=region)
+        self.account_id = sts.get_caller_identity()['Account']
+        
+        # Update config placeholders
+        self._update_config_placeholders()
+        
+        logger.info(f"Monitoring setup initialized for region {region}")
     
-    # Load configuration if provided
-    config = {}
-    if Path(args.config).exists():
-        with open(args.config, 'r') as f:
-            config = yaml.safe_load(f)
+    def _update_config_placeholders(self):
+        """Update configuration placeholders."""
+        config_str = yaml.dump(self.config)
+        config_str = config_str.replace('{account_id}', self.account_id)
+        config_str = config_str.replace('{region}', self.region)
+        config_str = config_str.replace('{bucket}', self.session.default_bucket())
+        self.config = yaml.safe_load(config_str)
     
-    # Initialize monitor
-    try:
-        import sagemaker
-        role = sagemaker.get_execution_role()
-    except Exception:
-        logger.error("Unable to get SageMaker execution role. Make sure you're running in a SageMaker environment.")
-        return 1
-    
-    monitor = ObjectDetectionMonitor(
-        role=role,
-        region=args.region,
-        bucket=args.bucket
-    )
-    
-    # Check if endpoint exists
-    sagemaker_client = boto3.client('sagemaker', region_name=args.region)
-    try:
-        endpoint_desc = sagemaker_client.describe_endpoint(EndpointName=args.endpoint_name)
-        logger.info(f"Found endpoint: {args.endpoint_name}")
-        logger.info(f"Status: {endpoint_desc['EndpointStatus']}")
-    except Exception as e:
-        logger.error(f"Endpoint not found: {args.endpoint_name}")
-        logger.error(f"Error: {str(e)}")
-        return 1
-    
-    # Setup monitoring components
-    results = {
-        'endpoint_name': args.endpoint_name,
-        'monitoring_setup': {}
-    }
-    
-    # Data Capture
-    if args.setup_data_capture or args.setup_all:
-        logger.info("=== Setting up Data Capture ===")
+    def create_sns_topic(self, topic_name: str) -> str:
+        """Create SNS topic for notifications."""
+        
+        logger.info(f"Creating SNS topic: {topic_name}")
+        
         try:
-            # Note: Data capture needs to be configured during endpoint deployment
-            # This is just for demonstration of the configuration
-            data_capture_config = monitor.setup_data_capture(
-                endpoint_name=args.endpoint_name,
-                sampling_percentage=args.sampling_percentage
+            response = self.sns_client.create_topic(Name=topic_name)
+            topic_arn = response['TopicArn']
+            
+            # Set topic attributes for better delivery
+            self.sns_client.set_topic_attributes(
+                TopicArn=topic_arn,
+                AttributeName='DisplayName',
+                AttributeValue=f'Object Detection Monitoring - {topic_name}'
             )
             
-            results['monitoring_setup']['data_capture'] = {
-                'status': 'configured',
-                'sampling_percentage': args.sampling_percentage,
-                'note': 'Data capture must be enabled during endpoint deployment'
-            }
-            
-            logger.info("Data capture configuration created (needs to be applied during deployment)")
+            logger.info(f"SNS topic created: {topic_arn}")
+            return topic_arn
             
         except Exception as e:
-            logger.error(f"Failed to setup data capture: {str(e)}")
-            results['monitoring_setup']['data_capture'] = {'status': 'failed', 'error': str(e)}
+            logger.error(f"Failed to create SNS topic: {str(e)}")
+            raise
     
-    # Data Quality Monitoring
-    if args.setup_data_quality or args.setup_all:
-        logger.info("=== Setting up Data Quality Monitoring ===")
+    def subscribe_email_to_topic(self, topic_arn: str, email: str):
+        """Subscribe email to SNS topic."""
+        
+        logger.info(f"Subscribing {email} to topic {topic_arn}")
+        
         try:
-            data_quality_monitor = monitor.create_data_quality_monitor(
-                endpoint_name=args.endpoint_name,
-                baseline_dataset_uri=args.baseline_data,
-                schedule_expression="cron(0 * * * ? *)",  # Hourly
-                monitor_name=f"{args.endpoint_name}-data-quality"
+            self.sns_client.subscribe(
+                TopicArn=topic_arn,
+                Protocol='email',
+                Endpoint=email
             )
             
-            results['monitoring_setup']['data_quality'] = {
-                'status': 'created',
-                'monitor_name': f"{args.endpoint_name}-data-quality",
-                'schedule': 'hourly'
-            }
-            
-            logger.info("Data quality monitoring setup completed")
+            logger.info(f"Email subscription created (confirmation required): {email}")
             
         except Exception as e:
-            logger.error(f"Failed to setup data quality monitoring: {str(e)}")
-            results['monitoring_setup']['data_quality'] = {'status': 'failed', 'error': str(e)}
+            logger.error(f"Failed to subscribe email: {str(e)}")
     
-    # Model Quality Monitoring
-    if args.setup_model_quality or args.setup_all:
-        if args.ground_truth_data:
-            logger.info("=== Setting up Model Quality Monitoring ===")
-            try:
-                model_quality_monitor = monitor.create_model_quality_monitor(
-                    endpoint_name=args.endpoint_name,
-                    ground_truth_s3_uri=args.ground_truth_data,
-                    problem_type="ObjectDetection",
-                    schedule_expression="cron(0 0 * * ? *)",  # Daily
-                    monitor_name=f"{args.endpoint_name}-model-quality"
-                )
-                
-                results['monitoring_setup']['model_quality'] = {
-                    'status': 'created',
-                    'monitor_name': f"{args.endpoint_name}-model-quality",
-                    'schedule': 'daily'
-                }
-                
-                logger.info("Model quality monitoring setup completed")
-                
-            except Exception as e:
-                logger.error(f"Failed to setup model quality monitoring: {str(e)}")
-                results['monitoring_setup']['model_quality'] = {'status': 'failed', 'error': str(e)}
-        else:
-            logger.warning("Ground truth data required for model quality monitoring. Skipping.")
-            results['monitoring_setup']['model_quality'] = {
-                'status': 'skipped', 
-                'reason': 'no_ground_truth_data'
-            }
-    
-    # CloudWatch Alarms
-    if args.setup_alarms or args.setup_all:
-        logger.info("=== Setting up CloudWatch Alarms ===")
-        try:
-            # Get alarm configuration from config file or use defaults
-            alarm_config = config.get('model_monitor', {}).get('alarm_config', {
-                'latency_threshold': 5000,
-                'error_4xx_threshold': 10,
-                'error_5xx_threshold': 1,
-                'min_invocations': 1
-            })
-            
-            created_alarms = monitor.setup_cloudwatch_alarms(args.endpoint_name, alarm_config)
-            
-            results['monitoring_setup']['cloudwatch_alarms'] = {
-                'status': 'created',
-                'alarms': created_alarms,
-                'count': len(created_alarms)
-            }
-            
-            logger.info(f"Created {len(created_alarms)} CloudWatch alarms")
-            
-        except Exception as e:
-            logger.error(f"Failed to setup CloudWatch alarms: {str(e)}")
-            results['monitoring_setup']['cloudwatch_alarms'] = {'status': 'failed', 'error': str(e)}
-    
-    # CloudWatch Dashboard
-    if args.setup_dashboard or args.setup_all:
-        logger.info("=== Setting up CloudWatch Dashboard ===")
-        try:
-            cloudwatch_client = boto3.client('cloudwatch', region_name=args.region)
-            dashboard_name = create_monitoring_dashboard(
-                endpoint_name=args.endpoint_name,
-                cloudwatch_client=cloudwatch_client,
-                dashboard_name=f"ObjectDetection-{args.endpoint_name}"
-            )
-            
-            if dashboard_name:
-                results['monitoring_setup']['dashboard'] = {
-                    'status': 'created',
-                    'dashboard_name': dashboard_name,
-                    'url': f"https://{args.region}.console.aws.amazon.com/cloudwatch/home?region={args.region}#dashboards:name={dashboard_name}"
-                }
-                logger.info(f"Dashboard created: {dashboard_name}")
-            else:
-                results['monitoring_setup']['dashboard'] = {'status': 'failed', 'error': 'unknown'}
-                
-        except Exception as e:
-            logger.error(f"Failed to setup CloudWatch dashboard: {str(e)}")
-            results['monitoring_setup']['dashboard'] = {'status': 'failed', 'error': str(e)}
-    
-    # Generate monitoring report
-    logger.info("=== Generating Initial Monitoring Report ===")
-    try:
-        report = monitor.generate_monitoring_report(
-            endpoint_name=args.endpoint_name,
-            report_period_hours=1,  # Short period for initial report
-            save_path=f"monitoring_report_{args.endpoint_name}.json"
+    def setup_data_quality_monitoring(self, 
+                                    endpoint_name: str,
+                                    baseline_data_uri: str = None) -> str:
+        """Setup data quality monitoring."""
+        
+        monitor_config = self.config.get('model_monitor', {}).get('data_quality', {})
+        
+        if not monitor_config.get('enabled', False):
+            logger.info("Data quality monitoring is disabled")
+            return None
+        
+        logger.info("Setting up data quality monitoring...")
+        
+        schedule_name = monitor_config['monitoring_schedule_name']
+        output_s3_uri = monitor_config['s3_output_path']
+        schedule_expression = monitor_config['schedule_expression']
+        
+        # Create data quality monitor
+        monitor = self.model_monitor.create_data_quality_monitor(
+            endpoint_name=endpoint_name,
+            schedule_name=schedule_name,
+            output_s3_uri=output_s3_uri,
+            baseline_dataset_uri=baseline_data_uri,
+            schedule_expression=schedule_expression
         )
         
-        results['initial_report'] = {
-            'status': 'generated',
-            'file': f"monitoring_report_{args.endpoint_name}.json",
-            'health_status': report.get('health_status', {})
-        }
+        logger.info(f"Data quality monitoring setup completed: {schedule_name}")
+        return schedule_name
+    
+    def setup_model_quality_monitoring(self, 
+                                     endpoint_name: str,
+                                     ground_truth_uri: str) -> str:
+        """Setup model quality monitoring."""
         
-        logger.info("Initial monitoring report generated")
+        monitor_config = self.config.get('model_monitor', {}).get('model_quality', {})
         
-    except Exception as e:
-        logger.error(f"Failed to generate monitoring report: {str(e)}")
-        results['initial_report'] = {'status': 'failed', 'error': str(e)}
-    
-    # Save setup results
-    results_file = f"monitoring_setup_results_{args.endpoint_name}.json"
-    with open(results_file, 'w') as f:
-        json.dump(results, f, indent=2)
-    
-    logger.info(f"Monitoring setup results saved to: {results_file}")
-    
-    # Print summary
-    print("\n" + "="*60)
-    print("MONITORING SETUP SUMMARY")
-    print("="*60)
-    print(f"Endpoint: {args.endpoint_name}")
-    print(f"Region: {args.region}")
-    
-    for component, status in results['monitoring_setup'].items():
-        status_text = status['status'].upper()
-        if status['status'] == 'created':
-            status_text += " ✓"
-        elif status['status'] == 'failed':
-            status_text += " ✗"
-        elif status['status'] == 'skipped':
-            status_text += " -"
+        if not monitor_config.get('enabled', False):
+            logger.info("Model quality monitoring is disabled")
+            return None
         
-        print(f"{component.replace('_', ' ').title()}: {status_text}")
+        logger.info("Setting up model quality monitoring...")
+        
+        schedule_name = monitor_config['monitoring_schedule_name']
+        output_s3_uri = monitor_config['s3_output_path']
+        schedule_expression = monitor_config['schedule_expression']
+        
+        # Create model quality monitor
+        monitor = self.model_monitor.create_model_quality_monitor(
+            endpoint_name=endpoint_name,
+            schedule_name=schedule_name,
+            output_s3_uri=output_s3_uri,
+            ground_truth_s3_uri=ground_truth_uri,
+            schedule_expression=schedule_expression
+        )
+        
+        logger.info(f"Model quality monitoring setup completed: {schedule_name}")
+        return schedule_name
     
-    print("\nNext Steps:")
-    print("1. Monitor endpoint performance in CloudWatch console")
-    print("2. Review monitoring schedules in SageMaker console")
-    print("3. Check data capture configuration")
-    print("4. Set up SNS notifications for alarms (optional)")
-    
-    if results.get('monitoring_setup', {}).get('dashboard', {}).get('url'):
-        print(f"5. View dashboard: {results['monitoring_setup']['dashboard']['url']}")
-    
-    print("="*60)
-    
-    return 0
-
-
-if __name__ == "__main__":
-    exit(main())
+    def setup_cloudwatch_alarms(self, 
+                               endpoint_name: str,
+                               notification_topic_arn: str = None) -> List[str]:
+        """Setup CloudWatch alarms."""
+        
+        logger.info("Setting up CloudWatch alarms...")
+        
+        # Create alarms
+        alarm_names = self.model_monitor.create_cloudwatch_alarms(
+            endpoint_name=endpoint_name,
+            sns_topic_arn=notification_topic_arn
+        )
+        
+        # Add custom alarms based on configuration
+        custom_alarms = self.config.get('cloudwatch_alarms', [])
+        
+        for alarm_config in custom_alarms:
+            try:
+                alarm_name = f"{endpoint_name}-{alarm_config['name']}"
+                
+                self.cloudwatch_client.put_metric_alarm(
+                    AlarmName=alarm_name,
+                    ComparisonOperator=alarm_config['comparison_operator'],
+                    EvaluationPeriods=alarm_config['evaluation_periods'],
+                    MetricName=alarm_config['metric_name'],
+                    Namespace=alarm_config['namespace'].replace('{endpoint_name}', endpoint_name),
+                    Period=alarm_config['period'],
+                    Statistic=alarm_config['statistic'],
+                    Threshold=alarm_config['threshold'],
+                    ActionsEnabled=True,
+                    AlarmActions=[notification_topic_arn] if notification_topic_arn else [],
+                    AlarmDescription=alarm_config['description'],
+                    Dimensions=[\n                        {\n                            'Name': dim['name'],\n                            'Value': dim['value'].replace('{endpoint_name}', endpoint_name)\n                        } for dim in alarm_config.get('dimensions', [])\n                    ],\n                    Unit=alarm_config.get('unit', 'None')\n                )\n                \n                alarm_names.append(alarm_name)\n                logger.info(f\"Created custom alarm: {alarm_name}\")\n                \n            except Exception as e:\n                logger.error(f\"Failed to create custom alarm {alarm_config['name']}: {str(e)}\")\n        \n        logger.info(f\"CloudWatch alarms setup completed: {len(alarm_names)} alarms created\")\n        return alarm_names\n    \n    def create_cloudwatch_dashboard(self, \n                                   endpoint_name: str,\n                                   dashboard_name: str = None) -> str:\n        \"\"\"Create CloudWatch dashboard for monitoring.\"\"\"\n        \n        if dashboard_name is None:\n            dashboard_name = f\"ObjectDetection-{endpoint_name}\"\n        \n        logger.info(f\"Creating CloudWatch dashboard: {dashboard_name}\")\n        \n        # Define dashboard body\n        dashboard_body = {\n            \"widgets\": [\n                {\n                    \"type\": \"metric\",\n                    \"x\": 0,\n                    \"y\": 0,\n                    \"width\": 12,\n                    \"height\": 6,\n                    \"properties\": {\n                        \"metrics\": [\n                            [\"AWS/SageMaker/Endpoints\", \"Invocations\", \"EndpointName\", endpoint_name],\n                            [\".\", \"InvocationsPerInstance\", \".\", \".\"]\n                        ],\n                        \"view\": \"timeSeries\",\n                        \"stacked\": False,\n                        \"region\": self.region,\n                        \"title\": \"Endpoint Invocations\",\n                        \"period\": 300\n                    }\n                },\n                {\n                    \"type\": \"metric\",\n                    \"x\": 12,\n                    \"y\": 0,\n                    \"width\": 12,\n                    \"height\": 6,\n                    \"properties\": {\n                        \"metrics\": [\n                            [\"AWS/SageMaker/Endpoints\", \"ModelLatency\", \"EndpointName\", endpoint_name],\n                            [\".\", \"OverheadLatency\", \".\", \".\"]\n                        ],\n                        \"view\": \"timeSeries\",\n                        \"stacked\": False,\n                        \"region\": self.region,\n                        \"title\": \"Endpoint Latency\",\n                        \"period\": 300,\n                        \"yAxis\": {\n                            \"left\": {\n                                \"min\": 0\n                            }\n                        }\n                    }\n                },\n                {\n                    \"type\": \"metric\",\n                    \"x\": 0,\n                    \"y\": 6,\n                    \"width\": 12,\n                    \"height\": 6,\n                    \"properties\": {\n                        \"metrics\": [\n                            [f\"SageMaker/Endpoints/{endpoint_name}\", \"DetectionCount\", \"EndpointName\", endpoint_name],\n                            [\".\", \"AverageConfidence\", \".\", \".\"]\n                        ],\n                        \"view\": \"timeSeries\",\n                        \"stacked\": False,\n                        \"region\": self.region,\n                        \"title\": \"Detection Metrics\",\n                        \"period\": 300\n                    }\n                },\n                {\n                    \"type\": \"metric\",\n                    \"x\": 12,\n                    \"y\": 6,\n                    \"width\": 12,\n                    \"height\": 6,\n                    \"properties\": {\n                        \"metrics\": [\n                            [\"AWS/SageMaker/Endpoints\", \"ModelSetupTime\", \"EndpointName\", endpoint_name],\n                            [\".\", \"InvocationResponseCode\", \".\", \".\"]\n                        ],\n                        \"view\": \"timeSeries\",\n                        \"stacked\": False,\n                        \"region\": self.region,\n                        \"title\": \"Model Performance\",\n                        \"period\": 300\n                    }\n                }\n            ]\n        }\n        \n        try:\n            self.cloudwatch_client.put_dashboard(\n                DashboardName=dashboard_name,\n                DashboardBody=json.dumps(dashboard_body)\n            )\n            \n            logger.info(f\"CloudWatch dashboard created: {dashboard_name}\")\n            return dashboard_name\n            \n        except Exception as e:\n            logger.error(f\"Failed to create dashboard: {str(e)}\")\n            raise\n    \n    def setup_complete_monitoring(self, \n                                 endpoint_name: str,\n                                 notification_email: str = None,\n                                 baseline_data_uri: str = None,\n                                 ground_truth_uri: str = None) -> Dict[str, str]:\n        \"\"\"Setup complete monitoring stack.\"\"\"\n        \n        logger.info(f\"Setting up complete monitoring for endpoint: {endpoint_name}\")\n        \n        results = {\n            'endpoint_name': endpoint_name\n        }\n        \n        try:\n            # Create SNS topic for notifications\n            topic_name = f\"object-detection-{endpoint_name}-alerts\"\n            topic_arn = self.create_sns_topic(topic_name)\n            results['sns_topic_arn'] = topic_arn\n            \n            # Subscribe email if provided\n            if notification_email:\n                self.subscribe_email_to_topic(topic_arn, notification_email)\n                results['notification_email'] = notification_email\n            \n            # Setup data quality monitoring\n            if baseline_data_uri:\n                data_quality_schedule = self.setup_data_quality_monitoring(\n                    endpoint_name, baseline_data_uri\n                )\n                if data_quality_schedule:\n                    results['data_quality_schedule'] = data_quality_schedule\n            \n            # Setup model quality monitoring\n            if ground_truth_uri:\n                model_quality_schedule = self.setup_model_quality_monitoring(\n                    endpoint_name, ground_truth_uri\n                )\n                if model_quality_schedule:\n                    results['model_quality_schedule'] = model_quality_schedule\n            \n            # Setup CloudWatch alarms\n            alarm_names = self.setup_cloudwatch_alarms(endpoint_name, topic_arn)\n            results['cloudwatch_alarms'] = alarm_names\n            \n            # Create CloudWatch dashboard\n            dashboard_name = self.create_cloudwatch_dashboard(endpoint_name)\n            results['cloudwatch_dashboard'] = dashboard_name\n            \n            logger.info(\"Complete monitoring setup completed successfully\")\n            return results\n            \n        except Exception as e:\n            logger.error(f\"Failed to setup complete monitoring: {str(e)}\")\n            raise\n    \n    def cleanup_monitoring(self, endpoint_name: str):\n        \"\"\"Cleanup all monitoring resources for an endpoint.\"\"\"\n        \n        logger.info(f\"Cleaning up monitoring resources for endpoint: {endpoint_name}\")\n        \n        try:\n            # List and delete monitoring schedules\n            schedules = self.model_monitor.list_monitoring_schedules(endpoint_name)\n            schedule_names = [s['MonitoringScheduleName'] for s in schedules]\n            \n            if schedule_names:\n                self.model_monitor.cleanup_monitoring_schedules(schedule_names)\n            \n            # Delete CloudWatch alarms\n            try:\n                alarms_response = self.cloudwatch_client.describe_alarms(\n                    AlarmNamePrefix=endpoint_name\n                )\n                \n                alarm_names = [alarm['AlarmName'] for alarm in alarms_response['MetricAlarms']]\n                \n                if alarm_names:\n                    self.cloudwatch_client.delete_alarms(AlarmNames=alarm_names)\n                    logger.info(f\"Deleted {len(alarm_names)} CloudWatch alarms\")\n                    \n            except Exception as e:\n                logger.error(f\"Failed to delete CloudWatch alarms: {str(e)}\")\n            \n            # Delete dashboard\n            try:\n                dashboard_name = f\"ObjectDetection-{endpoint_name}\"\n                self.cloudwatch_client.delete_dashboards(\n                    DashboardNames=[dashboard_name]\n                )\n                logger.info(f\"Deleted CloudWatch dashboard: {dashboard_name}\")\n                \n            except Exception as e:\n                logger.error(f\"Failed to delete dashboard: {str(e)}\")\n            \n            logger.info(\"Monitoring cleanup completed\")\n            \n        except Exception as e:\n            logger.error(f\"Failed to cleanup monitoring: {str(e)}\")\n    \n    def generate_monitoring_report(self, \n                                  endpoint_name: str,\n                                  days_back: int = 7) -> Dict:\n        \"\"\"Generate monitoring report.\"\"\"\n        \n        end_time = datetime.utcnow()\n        start_time = end_time - timedelta(days=days_back)\n        \n        return self.model_monitor.generate_monitoring_report(\n            endpoint_name, start_time, end_time\n        )\n\n\ndef main():\n    parser = argparse.ArgumentParser(description=\"Setup SageMaker Object Detection Monitoring\")\n    parser.add_argument(\"--config\", type=str, default=\"config/deployment_config.yaml\",\n                       help=\"Path to deployment configuration file\")\n    parser.add_argument(\"--endpoint-name\", type=str, required=True,\n                       help=\"Name of SageMaker endpoint to monitor\")\n    parser.add_argument(\"--email\", type=str,\n                       help=\"Email address for notifications\")\n    parser.add_argument(\"--baseline-data\", type=str,\n                       help=\"S3 URI for baseline data (data quality monitoring)\")\n    parser.add_argument(\"--ground-truth\", type=str,\n                       help=\"S3 URI for ground truth data (model quality monitoring)\")\n    parser.add_argument(\"--cleanup\", action=\"store_true\",\n                       help=\"Cleanup monitoring resources instead of creating them\")\n    parser.add_argument(\"--report\", action=\"store_true\",\n                       help=\"Generate monitoring report\")\n    parser.add_argument(\"--region\", type=str, default=\"us-east-1\",\n                       help=\"AWS region\")\n    \n    args = parser.parse_args()\n    \n    # Initialize monitoring setup\n    monitoring = MonitoringSetup(args.config, args.region)\n    \n    if args.cleanup:\n        # Cleanup monitoring resources\n        monitoring.cleanup_monitoring(args.endpoint_name)\n        \n    elif args.report:\n        # Generate monitoring report\n        report = monitoring.generate_monitoring_report(args.endpoint_name)\n        print(json.dumps(report, indent=2))\n        \n    else:\n        # Setup monitoring\n        results = monitoring.setup_complete_monitoring(\n            endpoint_name=args.endpoint_name,\n            notification_email=args.email,\n            baseline_data_uri=args.baseline_data,\n            ground_truth_uri=args.ground_truth\n        )\n        \n        print(\"\\n\" + \"=\"*50)\n        print(\"MONITORING SETUP RESULTS\")\n        print(\"=\"*50)\n        for key, value in results.items():\n            if isinstance(value, list):\n                print(f\"{key}: {len(value)} items\")\n                for item in value[:5]:  # Show first 5 items\n                    print(f\"  - {item}\")\n                if len(value) > 5:\n                    print(f\"  ... and {len(value) - 5} more\")\n            else:\n                print(f\"{key}: {value}\")\n        print(\"=\"*50)\n        \n        if args.email:\n            print(f\"\\nIMPORTANT: Please check your email ({args.email}) and confirm the SNS subscription.\")\n\n\nif __name__ == \"__main__\":\n    main()"

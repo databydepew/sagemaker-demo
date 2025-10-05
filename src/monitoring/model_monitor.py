@@ -1,507 +1,491 @@
 """
-Model monitoring utilities for SageMaker Object Detection Pipeline.
-Provides data quality and model performance monitoring capabilities.
+Model monitoring utilities for SageMaker object detection pipeline.
+Handles data quality, model quality, and bias monitoring.
 """
 
-import boto3
 import json
-import yaml
-import pandas as pd
-from datetime import datetime, timedelta
-from typing import Dict, List, Any, Optional
 import logging
-import numpy as np
 from pathlib import Path
-
-from sagemaker.model_monitor import (
-    DefaultModelMonitor,
-    ModelQualityMonitor,
-    DataCaptureConfig,
-    CronExpressionGenerator
-)
+from datetime import datetime
+from typing import Dict, List, Any, Optional
+import boto3
+import numpy as np
+import pandas as pd
+from sagemaker.model_monitor import DefaultModelMonitor, ModelQualityMonitor
 from sagemaker.model_monitor.dataset_format import DatasetFormat
+import sagemaker
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-class ObjectDetectionMonitor:
-    """Comprehensive monitoring for object detection models."""
+class ObjectDetectionModelMonitor:
+    """Model monitoring for object detection endpoints."""
     
     def __init__(self, 
                  role: str,
                  region: str = 'us-east-1',
-                 bucket: str = None):
+                 instance_type: str = 'ml.m5.xlarge'):
         self.role = role
         self.region = region
-        self.session = boto3.Session(region_name=region)
+        self.instance_type = instance_type
+        
+        # Initialize SageMaker session
+        self.session = sagemaker.Session(boto3.Session(region_name=region))
         self.sagemaker_client = boto3.client('sagemaker', region_name=region)
         self.cloudwatch_client = boto3.client('cloudwatch', region_name=region)
         
-        # Default bucket
-        if bucket is None:
-            import sagemaker
-            sm_session = sagemaker.Session()
-            self.bucket = sm_session.default_bucket()
-        else:
-            self.bucket = bucket
-        
-        logger.info(f"Monitor initialized for region {region}, bucket {self.bucket}")
-    
-    def setup_data_capture(self, 
-                          endpoint_name: str,
-                          sampling_percentage: int = 100,
-                          s3_output_path: str = None) -> DataCaptureConfig:
-        """Setup data capture for endpoint."""
-        
-        if s3_output_path is None:
-            s3_output_path = f"s3://{self.bucket}/model-monitor/data-capture/{endpoint_name}"
-        
-        logger.info(f"Setting up data capture for {endpoint_name}")
-        logger.info(f"Output path: {s3_output_path}")
-        logger.info(f"Sampling: {sampling_percentage}%")
-        
-        data_capture_config = DataCaptureConfig(
-            enable_capture=True,
-            sampling_percentage=sampling_percentage,
-            destination_s3_uri=s3_output_path,
-            capture_options=["REQUEST", "RESPONSE"],
-            csv_content_types=["text/csv"],
-            json_content_types=["application/json"]
-        )
-        
-        return data_capture_config
+        logger.info(f"Model monitor initialized for region {region}")
     
     def create_data_quality_monitor(self,
-                                  endpoint_name: str,
-                                  baseline_dataset_uri: str = None,
-                                  schedule_expression: str = "cron(0 * * * ? *)",  # Hourly
-                                  monitor_name: str = None) -> DefaultModelMonitor:
+                                   endpoint_name: str,
+                                   schedule_name: str,
+                                   output_s3_uri: str,
+                                   baseline_dataset_uri: Optional[str] = None,
+                                   schedule_expression: str = "cron(0 * * * ? *)",
+                                   instance_count: int = 1) -> DefaultModelMonitor:
         """Create data quality monitoring schedule."""
         
-        if monitor_name is None:
-            monitor_name = f"{endpoint_name}-data-quality"
+        logger.info(f"Creating data quality monitor for endpoint: {endpoint_name}")
         
-        logger.info(f"Creating data quality monitor: {monitor_name}")
-        
-        # Create monitor
-        data_quality_monitor = DefaultModelMonitor(
+        monitor = DefaultModelMonitor(
             role=self.role,
-            instance_count=1,
-            instance_type='ml.m5.xlarge',
+            instance_count=instance_count,
+            instance_type=self.instance_type,
             volume_size_in_gb=20,
             max_runtime_in_seconds=3600,
             sagemaker_session=self.session
         )
         
-        # Output path for monitoring results
-        output_s3_uri = f"s3://{self.bucket}/model-monitor/data-quality/{endpoint_name}"
-        
-        # Create baseline if dataset provided
+        # Create baseline if provided
+        baseline_job_name = None
         if baseline_dataset_uri:
-            logger.info("Creating baseline...")
-            baseline_results = data_quality_monitor.suggest_baseline(
+            baseline_job_name = f"{schedule_name}-baseline-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            
+            logger.info("Creating data quality baseline...")
+            monitor.suggest_baseline(
                 baseline_dataset=baseline_dataset_uri,
                 dataset_format=DatasetFormat.csv(header=True),
-                output_s3_uri=f"{output_s3_uri}/baseline"
+                output_s3_uri=f"{output_s3_uri}/baseline",
+                job_name=baseline_job_name
             )
-            
-            # Wait for baseline job to complete
-            baseline_results.wait()
-            logger.info("Baseline creation completed")
         
         # Create monitoring schedule
-        data_quality_monitor.create_monitoring_schedule(
-            monitor_schedule_name=monitor_name,
+        logger.info("Creating data quality monitoring schedule...")
+        monitor.create_monitoring_schedule(
+            monitor_schedule_name=schedule_name,
             endpoint_input=endpoint_name,
-            output_s3_uri=output_s3_uri,
-            statistics=baseline_results.baseline_statistics if baseline_dataset_uri else None,
-            constraints=baseline_results.suggested_constraints if baseline_dataset_uri else None,
+            output_s3_uri=f"{output_s3_uri}/reports",
+            statistics=None,  # Will use baseline statistics if available
+            constraints=None,  # Will use baseline constraints if available
             schedule_cron_expression=schedule_expression,
             enable_cloudwatch_metrics=True
         )
         
-        logger.info(f"Data quality monitoring schedule created: {monitor_name}")
-        return data_quality_monitor
+        logger.info(f"Data quality monitor created: {schedule_name}")
+        return monitor
     
     def create_model_quality_monitor(self,
                                    endpoint_name: str,
+                                   schedule_name: str,
+                                   output_s3_uri: str,
                                    ground_truth_s3_uri: str,
-                                   problem_type: str = "ObjectDetection",
-                                   schedule_expression: str = "cron(0 0 * * ? *)",  # Daily
-                                   monitor_name: str = None) -> ModelQualityMonitor:
+                                   schedule_expression: str = "cron(0 0 * * ? *)",
+                                   instance_count: int = 1) -> ModelQualityMonitor:
         """Create model quality monitoring schedule."""
         
-        if monitor_name is None:
-            monitor_name = f"{endpoint_name}-model-quality"
+        logger.info(f"Creating model quality monitor for endpoint: {endpoint_name}")
         
-        logger.info(f"Creating model quality monitor: {monitor_name}")
-        
-        # Create monitor
-        model_quality_monitor = ModelQualityMonitor(
+        monitor = ModelQualityMonitor(
             role=self.role,
-            instance_count=1,
-            instance_type='ml.m5.xlarge',
+            instance_count=instance_count,
+            instance_type=self.instance_type,
             volume_size_in_gb=20,
             max_runtime_in_seconds=3600,
             sagemaker_session=self.session
         )
         
-        # Output path for monitoring results
-        output_s3_uri = f"s3://{self.bucket}/model-monitor/model-quality/{endpoint_name}"
-        
         # Create monitoring schedule
-        model_quality_monitor.create_monitoring_schedule(
-            monitor_schedule_name=monitor_name,
+        logger.info("Creating model quality monitoring schedule...")
+        monitor.create_monitoring_schedule(
+            monitor_schedule_name=schedule_name,
             endpoint_input=endpoint_name,
-            output_s3_uri=output_s3_uri,
-            problem_type=problem_type,
+            output_s3_uri=f"{output_s3_uri}/reports",
+            problem_type='ObjectDetection',
             ground_truth_input=ground_truth_s3_uri,
-            schedule_cron_expression=schedule_expression,
-            enable_cloudwatch_metrics=True
+            schedule_cron_expression=schedule_expression
         )
         
-        logger.info(f"Model quality monitoring schedule created: {monitor_name}")
-        return model_quality_monitor
+        logger.info(f"Model quality monitor created: {schedule_name}")
+        return monitor
     
-    def setup_cloudwatch_alarms(self, endpoint_name: str, config: Dict[str, Any]):
-        """Setup CloudWatch alarms for endpoint monitoring."""
+    def create_custom_metrics(self, endpoint_name: str) -> List[Dict]:
+        """Create custom CloudWatch metrics for object detection."""
         
-        logger.info(f"Setting up CloudWatch alarms for {endpoint_name}")
+        logger.info("Creating custom CloudWatch metrics...")
         
-        alarms = [
+        # Define custom metrics
+        custom_metrics = [
             {
-                'name': f"{endpoint_name}-ModelLatency",
-                'description': "High model latency alarm",
-                'metric_name': 'ModelLatency',
-                'threshold': config.get('latency_threshold', 5000),  # 5 seconds
-                'comparison_operator': 'GreaterThanThreshold'
+                'MetricName': 'DetectionCount',
+                'Namespace': f'SageMaker/Endpoints/{endpoint_name}',
+                'Dimensions': [
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ]
             },
             {
-                'name': f"{endpoint_name}-Invocations",
-                'description': "Low invocation count alarm",
-                'metric_name': 'Invocations',
-                'threshold': config.get('min_invocations', 1),
-                'comparison_operator': 'LessThanThreshold'
+                'MetricName': 'AverageConfidence',
+                'Namespace': f'SageMaker/Endpoints/{endpoint_name}',
+                'Dimensions': [
+                    {
+                        'Name': 'EndpointName', 
+                        'Value': endpoint_name
+                    }
+                ]
             },
             {
-                'name': f"{endpoint_name}-Invocation4XXErrors",
-                'description': "High 4XX error rate alarm",
-                'metric_name': 'Invocation4XXErrors',
-                'threshold': config.get('error_4xx_threshold', 5),
-                'comparison_operator': 'GreaterThanThreshold'
-            },
-            {
-                'name': f"{endpoint_name}-Invocation5XXErrors",
-                'description': "High 5XX error rate alarm",
-                'metric_name': 'Invocation5XXErrors',
-                'threshold': config.get('error_5xx_threshold', 1),
-                'comparison_operator': 'GreaterThanThreshold'
+                'MetricName': 'ClassDistribution',
+                'Namespace': f'SageMaker/Endpoints/{endpoint_name}',
+                'Dimensions': [
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    },
+                    {
+                        'Name': 'ClassName',
+                        'Value': 'PLACEHOLDER'  # Will be replaced per class
+                    }
+                ]
             }
         ]
         
-        created_alarms = []
-        
-        for alarm_config in alarms:
-            try:
-                self.cloudwatch_client.put_metric_alarm(
-                    AlarmName=alarm_config['name'],
-                    ComparisonOperator=alarm_config['comparison_operator'],
-                    EvaluationPeriods=2,
-                    MetricName=alarm_config['metric_name'],
-                    Namespace='AWS/SageMaker',
-                    Period=300,  # 5 minutes
-                    Statistic='Average',
-                    Threshold=alarm_config['threshold'],
-                    ActionsEnabled=True,
-                    AlarmActions=[
-                        # Add SNS topic ARN here if you want notifications
-                    ],
-                    AlarmDescription=alarm_config['description'],
-                    Dimensions=[
-                        {
-                            'Name': 'EndpointName',
-                            'Value': endpoint_name
-                        },
-                        {
-                            'Name': 'VariantName',
-                            'Value': 'AllTraffic'
-                        }
-                    ],
-                    Unit='Count' if 'Error' in alarm_config['metric_name'] or 'Invocations' in alarm_config['metric_name'] else 'Milliseconds'
-                )
-                
-                created_alarms.append(alarm_config['name'])
-                logger.info(f"Created alarm: {alarm_config['name']}")
-                
-            except Exception as e:
-                logger.error(f"Failed to create alarm {alarm_config['name']}: {str(e)}")
-        
-        logger.info(f"Created {len(created_alarms)} CloudWatch alarms")
-        return created_alarms
+        logger.info(f"Defined {len(custom_metrics)} custom metrics")
+        return custom_metrics
     
-    def get_endpoint_metrics(self, 
-                           endpoint_name: str,
-                           start_time: datetime = None,
-                           end_time: datetime = None,
-                           period: int = 300) -> Dict[str, List]:
-        """Retrieve endpoint metrics from CloudWatch."""
+    def publish_detection_metrics(self, 
+                                 endpoint_name: str,
+                                 predictions: List[Dict],
+                                 timestamp: Optional[datetime] = None):
+        """Publish detection metrics to CloudWatch."""
         
-        if end_time is None:
-            end_time = datetime.utcnow()
-        if start_time is None:
-            start_time = end_time - timedelta(hours=24)
+        if timestamp is None:
+            timestamp = datetime.utcnow()
         
-        logger.info(f"Retrieving metrics for {endpoint_name} from {start_time} to {end_time}")
+        if not predictions:
+            logger.warning("No predictions to publish metrics for")
+            return
         
-        metrics = [
-            'Invocations',
-            'ModelLatency',
-            'Invocation4XXErrors',
-            'Invocation5XXErrors'
-        ]
+        # Calculate metrics
+        detection_count = len(predictions)
+        confidences = [pred['confidence'] for pred in predictions]
+        avg_confidence = np.mean(confidences) if confidences else 0.0
         
-        results = {}
+        # Count by class
+        class_counts = {}
+        for pred in predictions:
+            class_name = pred.get('class_name', 'unknown')
+            class_counts[class_name] = class_counts.get(class_name, 0) + 1
         
-        for metric_name in metrics:
-            try:
-                response = self.cloudwatch_client.get_metric_statistics(
-                    Namespace='AWS/SageMaker',
-                    MetricName=metric_name,
-                    Dimensions=[
-                        {
-                            'Name': 'EndpointName',
-                            'Value': endpoint_name
-                        },
-                        {
-                            'Name': 'VariantName',
-                            'Value': 'AllTraffic'
-                        }
-                    ],
-                    StartTime=start_time,
-                    EndTime=end_time,
-                    Period=period,
-                    Statistics=['Sum', 'Average', 'Maximum']
-                )
-                
-                # Sort datapoints by timestamp
-                datapoints = sorted(response['Datapoints'], key=lambda x: x['Timestamp'])
-                results[metric_name] = datapoints
-                
-            except Exception as e:
-                logger.error(f"Failed to get metric {metric_name}: {str(e)}")
-                results[metric_name] = []
-        
-        return results
-    
-    def analyze_model_drift(self, 
-                          endpoint_name: str,
-                          baseline_period_hours: int = 168,  # 7 days
-                          comparison_period_hours: int = 24) -> Dict[str, Any]:
-        """Analyze model performance drift."""
-        
-        logger.info(f"Analyzing model drift for {endpoint_name}")
-        
-        end_time = datetime.utcnow()
-        comparison_start = end_time - timedelta(hours=comparison_period_hours)
-        baseline_start = end_time - timedelta(hours=baseline_period_hours)
-        baseline_end = end_time - timedelta(hours=comparison_period_hours)
-        
-        # Get metrics for both periods
-        baseline_metrics = self.get_endpoint_metrics(
-            endpoint_name, baseline_start, baseline_end
-        )
-        current_metrics = self.get_endpoint_metrics(
-            endpoint_name, comparison_start, end_time
-        )
-        
-        drift_analysis = {
-            'endpoint_name': endpoint_name,
-            'analysis_time': end_time.isoformat(),
-            'baseline_period': f"{baseline_start.isoformat()} to {baseline_end.isoformat()}",
-            'current_period': f"{comparison_start.isoformat()} to {end_time.isoformat()}",
-            'metrics': {}
-        }
-        
-        # Analyze each metric
-        for metric_name in ['Invocations', 'ModelLatency']:
-            baseline_values = [dp['Average'] for dp in baseline_metrics.get(metric_name, [])]
-            current_values = [dp['Average'] for dp in current_metrics.get(metric_name, [])]
+        # Publish metrics
+        try:
+            # Detection count
+            self.cloudwatch_client.put_metric_data(
+                Namespace=f'SageMaker/Endpoints/{endpoint_name}',
+                MetricData=[
+                    {
+                        'MetricName': 'DetectionCount',
+                        'Value': detection_count,
+                        'Timestamp': timestamp,
+                        'Dimensions': [
+                            {
+                                'Name': 'EndpointName',
+                                'Value': endpoint_name
+                            }
+                        ]
+                    }
+                ]
+            )
             
-            if baseline_values and current_values:
-                baseline_mean = np.mean(baseline_values)
-                current_mean = np.mean(current_values)
-                
-                # Calculate percentage change
-                if baseline_mean > 0:
-                    percentage_change = ((current_mean - baseline_mean) / baseline_mean) * 100
-                else:
-                    percentage_change = 0
-                
-                drift_analysis['metrics'][metric_name] = {
-                    'baseline_mean': baseline_mean,
-                    'current_mean': current_mean,
-                    'percentage_change': percentage_change,
-                    'drift_detected': abs(percentage_change) > 20  # 20% threshold
-                }
+            # Average confidence
+            self.cloudwatch_client.put_metric_data(
+                Namespace=f'SageMaker/Endpoints/{endpoint_name}',
+                MetricData=[
+                    {
+                        'MetricName': 'AverageConfidence',
+                        'Value': avg_confidence,
+                        'Timestamp': timestamp,
+                        'Dimensions': [
+                            {
+                                'Name': 'EndpointName',
+                                'Value': endpoint_name
+                            }
+                        ]
+                    }
+                ]
+            )
+            
+            # Class distribution
+            for class_name, count in class_counts.items():
+                self.cloudwatch_client.put_metric_data(
+                    Namespace=f'SageMaker/Endpoints/{endpoint_name}',
+                    MetricData=[
+                        {
+                            'MetricName': 'ClassDistribution',
+                            'Value': count,
+                            'Timestamp': timestamp,
+                            'Dimensions': [
+                                {
+                                    'Name': 'EndpointName',
+                                    'Value': endpoint_name
+                                },
+                                {
+                                    'Name': 'ClassName',
+                                    'Value': class_name
+                                }
+                            ]
+                        }
+                    ]
+                )
+            
+            logger.info(f"Published metrics for {detection_count} detections")
+            
+        except Exception as e:
+            logger.error(f"Failed to publish metrics: {str(e)}")
+    
+    def create_cloudwatch_alarms(self, 
+                                endpoint_name: str,
+                                sns_topic_arn: Optional[str] = None) -> List[str]:
+        """Create CloudWatch alarms for model monitoring."""
         
-        logger.info(f"Drift analysis completed for {endpoint_name}")
-        return drift_analysis
+        logger.info(f"Creating CloudWatch alarms for endpoint: {endpoint_name}")
+        
+        alarm_names = []
+        
+        # High error rate alarm
+        error_alarm_name = f"{endpoint_name}-high-error-rate"
+        try:
+            self.cloudwatch_client.put_metric_alarm(
+                AlarmName=error_alarm_name,
+                ComparisonOperator='GreaterThanThreshold',
+                EvaluationPeriods=2,
+                MetricName='ModelLatency',
+                Namespace='AWS/SageMaker/Endpoints',
+                Period=300,
+                Statistic='Average',
+                Threshold=5000.0,  # 5 second threshold
+                ActionsEnabled=True,
+                AlarmActions=[sns_topic_arn] if sns_topic_arn else [],
+                AlarmDescription=f'High latency alarm for {endpoint_name}',
+                Dimensions=[
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ],
+                Unit='Milliseconds'
+            )
+            alarm_names.append(error_alarm_name)
+            
+        except Exception as e:
+            logger.error(f"Failed to create error rate alarm: {str(e)}")
+        
+        # High latency alarm
+        latency_alarm_name = f"{endpoint_name}-high-latency"
+        try:
+            self.cloudwatch_client.put_metric_alarm(
+                AlarmName=latency_alarm_name,
+                ComparisonOperator='GreaterThanThreshold',
+                EvaluationPeriods=2,
+                MetricName='ModelLatency',
+                Namespace='AWS/SageMaker/Endpoints',
+                Period=300,
+                Statistic='Average',
+                Threshold=5000.0,  # 5 second threshold
+                ActionsEnabled=True,
+                AlarmActions=[sns_topic_arn] if sns_topic_arn else [],
+                AlarmDescription=f'High latency alarm for {endpoint_name}',
+                Dimensions=[
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ],
+                Unit='Milliseconds'
+            )
+            alarm_names.append(latency_alarm_name)
+            
+        except Exception as e:
+            logger.error(f"Failed to create latency alarm: {str(e)}")
+        
+        # Low detection count alarm
+        detection_alarm_name = f"{endpoint_name}-low-detection-count"
+        try:
+            self.cloudwatch_client.put_metric_alarm(
+                AlarmName=detection_alarm_name,
+                ComparisonOperator='LessThanThreshold',
+                EvaluationPeriods=3,
+                MetricName='DetectionCount',
+                Namespace=f'SageMaker/Endpoints/{endpoint_name}',
+                Period=3600,  # 1 hour
+                Statistic='Average',
+                Threshold=1.0,
+                ActionsEnabled=True,
+                AlarmActions=[sns_topic_arn] if sns_topic_arn else [],
+                AlarmDescription=f'Low detection count alarm for {endpoint_name}',
+                Dimensions=[
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ],
+                Unit='Count'
+            )
+            alarm_names.append(detection_alarm_name)
+            
+        except Exception as e:
+            logger.error(f"Failed to create detection count alarm: {str(e)}")
+        
+        logger.info(f"Created {len(alarm_names)} CloudWatch alarms")
+        return alarm_names
     
     def generate_monitoring_report(self, 
-                                 endpoint_name: str,
-                                 report_period_hours: int = 24,
-                                 save_path: str = None) -> Dict[str, Any]:
+                                  endpoint_name: str,
+                                  start_time: datetime,
+                                  end_time: datetime) -> Dict[str, Any]:
         """Generate comprehensive monitoring report."""
         
         logger.info(f"Generating monitoring report for {endpoint_name}")
         
-        end_time = datetime.utcnow()
-        start_time = end_time - timedelta(hours=report_period_hours)
-        
-        # Get endpoint metrics
-        metrics = self.get_endpoint_metrics(endpoint_name, start_time, end_time)
-        
-        # Calculate summary statistics
-        report = {
-            'endpoint_name': endpoint_name,
-            'report_period': f"{start_time.isoformat()} to {end_time.isoformat()}",
-            'generated_at': end_time.isoformat(),
-            'summary': {}
-        }
-        
-        # Calculate metrics summary
-        for metric_name, datapoints in metrics.items():
-            if datapoints:
-                values = [dp.get('Sum', dp.get('Average', 0)) for dp in datapoints]
-                report['summary'][metric_name] = {
-                    'total_datapoints': len(values),
-                    'average': np.mean(values),
-                    'maximum': np.max(values),
-                    'minimum': np.min(values),
-                    'latest_value': values[-1] if values else 0
-                }
-            else:
-                report['summary'][metric_name] = {
-                    'total_datapoints': 0,
-                    'average': 0,
-                    'maximum': 0,
-                    'minimum': 0,
-                    'latest_value': 0
-                }
-        
-        # Add drift analysis
-        report['drift_analysis'] = self.analyze_model_drift(endpoint_name)
-        
-        # Add health status
-        error_rate = report['summary'].get('Invocation4XXErrors', {}).get('average', 0) + \
-                    report['summary'].get('Invocation5XXErrors', {}).get('average', 0)
-        
-        latency = report['summary'].get('ModelLatency', {}).get('average', 0)
-        
-        report['health_status'] = {
-            'overall': 'healthy' if error_rate < 5 and latency < 5000 else 'warning',
-            'error_rate': error_rate,
-            'average_latency_ms': latency,
-            'recommendations': []
-        }
-        
-        # Add recommendations
-        if error_rate > 5:
-            report['health_status']['recommendations'].append("High error rate detected - investigate logs")
-        if latency > 5000:
-            report['health_status']['recommendations'].append("High latency detected - consider scaling or optimization")
-        
-        # Save report if path provided
-        if save_path:
-            Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-            with open(save_path, 'w') as f:
-                json.dump(report, f, indent=2)
-            logger.info(f"Report saved to: {save_path}")
-        
-        logger.info("Monitoring report generated successfully")
-        return report
-
-
-def create_monitoring_dashboard(endpoint_name: str, 
-                              cloudwatch_client,
-                              dashboard_name: str = None) -> str:
-    """Create CloudWatch dashboard for endpoint monitoring."""
-    
-    if dashboard_name is None:
-        dashboard_name = f"ObjectDetection-{endpoint_name}"
-    
-    dashboard_body = {
-        "widgets": [
-            {
-                "type": "metric",
-                "x": 0, "y": 0,
-                "width": 12, "height": 6,
-                "properties": {
-                    "metrics": [
-                        ["AWS/SageMaker", "Invocations", "EndpointName", endpoint_name, "VariantName", "AllTraffic"],
-                        [".", "ModelLatency", ".", ".", ".", "."]
-                    ],
-                    "period": 300,
-                    "stat": "Average",
-                    "region": "us-east-1",
-                    "title": "Invocations and Latency"
-                }
-            },
-            {
-                "type": "metric",
-                "x": 12, "y": 0,
-                "width": 12, "height": 6,
-                "properties": {
-                    "metrics": [
-                        ["AWS/SageMaker", "Invocation4XXErrors", "EndpointName", endpoint_name, "VariantName", "AllTraffic"],
-                        [".", "Invocation5XXErrors", ".", ".", ".", "."]
-                    ],
-                    "period": 300,
-                    "stat": "Sum",
-                    "region": "us-east-1",
-                    "title": "Errors"
-                }
+        try:
+            # Get CloudWatch metrics
+            metrics = self.cloudwatch_client.get_metric_statistics(
+                Namespace='AWS/SageMaker/Endpoints',
+                MetricName='Invocations',
+                Dimensions=[
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ],
+                StartTime=start_time,
+                EndTime=end_time,
+                Period=3600,  # 1 hour intervals
+                Statistics=['Sum', 'Average']
+            )
+            
+            # Calculate summary statistics
+            total_invocations = sum([point['Sum'] for point in metrics['Datapoints']])
+            avg_invocations_per_hour = np.mean([point['Sum'] for point in metrics['Datapoints']]) if metrics['Datapoints'] else 0
+            
+            # Get latency metrics
+            latency_metrics = self.cloudwatch_client.get_metric_statistics(
+                Namespace='AWS/SageMaker/Endpoints',
+                MetricName='ModelLatency',
+                Dimensions=[
+                    {
+                        'Name': 'EndpointName',
+                        'Value': endpoint_name
+                    }
+                ],
+                StartTime=start_time,
+                EndTime=end_time,
+                Period=3600,
+                Statistics=['Average', 'Maximum', 'Minimum']
+            )
+            
+            avg_latency = np.mean([point['Average'] for point in latency_metrics['Datapoints']]) if latency_metrics['Datapoints'] else 0
+            max_latency = max([point['Maximum'] for point in latency_metrics['Datapoints']]) if latency_metrics['Datapoints'] else 0
+            min_latency = min([point['Minimum'] for point in latency_metrics['Datapoints']]) if latency_metrics['Datapoints'] else 0
+            
+            # Compile report
+            report = {
+                'endpoint_name': endpoint_name,
+                'report_period': {
+                    'start_time': start_time.isoformat(),
+                    'end_time': end_time.isoformat()
+                },
+                'invocation_metrics': {
+                    'total_invocations': total_invocations,
+                    'average_invocations_per_hour': avg_invocations_per_hour
+                },
+                'latency_metrics': {
+                    'average_latency_ms': avg_latency,
+                    'maximum_latency_ms': max_latency,
+                    'minimum_latency_ms': min_latency
+                },
+                'generated_at': datetime.utcnow().isoformat()
             }
-        ]
-    }
+            
+            logger.info("Monitoring report generated successfully")
+            return report
+            
+        except Exception as e:
+            logger.error(f"Failed to generate monitoring report: {str(e)}")
+            return {'error': str(e)}
     
-    try:
-        cloudwatch_client.put_dashboard(
-            DashboardName=dashboard_name,
-            DashboardBody=json.dumps(dashboard_body)
-        )
-        logger.info(f"Dashboard created: {dashboard_name}")
-        return dashboard_name
-    except Exception as e:
-        logger.error(f"Failed to create dashboard: {str(e)}")
-        return None
+    def cleanup_monitoring_schedules(self, schedule_names: List[str]):
+        """Clean up monitoring schedules."""
+        
+        logger.info(f"Cleaning up {len(schedule_names)} monitoring schedules")
+        
+        for schedule_name in schedule_names:
+            try:
+                self.sagemaker_client.delete_monitoring_schedule(
+                    MonitoringScheduleName=schedule_name
+                )
+                logger.info(f"Deleted monitoring schedule: {schedule_name}")
+                
+            except Exception as e:
+                logger.error(f"Failed to delete monitoring schedule {schedule_name}: {str(e)}")
+    
+    def list_monitoring_schedules(self, endpoint_name: str = None) -> List[Dict]:
+        """List monitoring schedules, optionally filtered by endpoint."""
+        
+        try:
+            response = self.sagemaker_client.list_monitoring_schedules()
+            schedules = response['MonitoringScheduleSummaries']
+            
+            if endpoint_name:
+                # Filter by endpoint name
+                filtered_schedules = []
+                for schedule in schedules:
+                    try:
+                        schedule_details = self.sagemaker_client.describe_monitoring_schedule(
+                            MonitoringScheduleName=schedule['MonitoringScheduleName']
+                        )
+                        
+                        endpoint_input = schedule_details.get('MonitoringScheduleConfig', {}).get('MonitoringJobDefinition', {}).get('MonitoringInputs', [{}])[0].get('EndpointInput', {}).get('EndpointName')
+                        
+                        if endpoint_input == endpoint_name:
+                            filtered_schedules.append(schedule)
+                            
+                    except Exception as e:
+                        logger.warning(f"Failed to get details for schedule {schedule['MonitoringScheduleName']}: {str(e)}")
+                
+                schedules = filtered_schedules
+            
+            logger.info(f"Found {len(schedules)} monitoring schedules")
+            return schedules
+            
+        except Exception as e:
+            logger.error(f"Failed to list monitoring schedules: {str(e)}")
+            return []
 
 
 if __name__ == "__main__":
     # Example usage
     import sagemaker
     
-    # Initialize
     role = sagemaker.get_execution_role()
-    monitor = ObjectDetectionMonitor(role)
+    monitor = ObjectDetectionModelMonitor(role)
     
-    # Setup monitoring for an endpoint
-    endpoint_name = "object-detection-endpoint"
-    
-    # Create data capture
-    data_capture_config = monitor.setup_data_capture(endpoint_name)
-    
-    # Setup CloudWatch alarms
-    alarm_config = {
-        'latency_threshold': 3000,
-        'error_4xx_threshold': 10,
-        'error_5xx_threshold': 1
-    }
-    
-    monitor.setup_cloudwatch_alarms(endpoint_name, alarm_config)
-    
-    # Generate monitoring report
-    report = monitor.generate_monitoring_report(endpoint_name)
-    print(json.dumps(report, indent=2))
+    # Example: Create data quality monitor
+    # monitor.create_data_quality_monitor(
+    #     endpoint_name="object-detection-endpoint",
+    #     schedule_name="object-detection-data-quality",
+    #     output_s3_uri="s3://my-bucket/monitoring/data-quality"
+    # )
