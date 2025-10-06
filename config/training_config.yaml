@@ -1,0 +1,146 @@
+# SageMaker Object Detection Training Configuration
+
+# Training Job Configuration
+training_job:
+  job_name_prefix: "object-detection"
+  role_arn: "arn:aws:iam::{account_id}:role/SageMakerExecutionRole"
+  
+# Docker Image Configuration
+docker:
+  image_uri: "{account_id}.dkr.ecr.{region}.amazonaws.com/sagemaker-object-detection:latest"
+  
+# Instance Configuration
+compute:
+  instance_type: "ml.g4dn.xlarge"  # GPU instance for training
+  instance_count: 1
+  volume_size_gb: 30
+  max_runtime_seconds: 86400  # 24 hours
+  
+# Input Data Configuration
+data:
+  training_channel: "training"
+  s3_data_type: "S3Prefix"
+  s3_input_mode: "File"
+  content_type: "application/x-image"
+  
+# Output Configuration
+output:
+  s3_output_path: "s3://{bucket}/models/object-detection"
+  
+# Hyperparameters
+hyperparameters:
+  # Model Configuration
+  model_size: "yolov8n.pt"  # Options: yolov8n.pt, yolov8s.pt, yolov8m.pt, yolov8l.pt, yolov8x.pt
+  pretrained: true
+  
+  # Training Parameters
+  epochs: 100
+  batch_size: 16
+  imgsz: 640
+  workers: 8
+  seed: 42
+  deterministic: true
+  
+  # Optimizer Parameters
+  optimizer: "SGD"  # Options: SGD, Adam, AdamW
+  lr0: 0.01          # Initial learning rate
+  lrf: 0.01          # Final learning rate (lr0 * lrf)
+  momentum: 0.937    # SGD momentum
+  weight_decay: 0.0005  # Optimizer weight decay
+  
+  # Regularization
+  dropout: 0.0
+  
+  # Data Augmentation
+  hsv_h: 0.015      # HSV-Hue augmentation (fraction)
+  hsv_s: 0.7        # HSV-Saturation augmentation (fraction)
+  hsv_v: 0.4        # HSV-Value augmentation (fraction)
+  degrees: 0.0      # Rotation degrees
+  translate: 0.1    # Translation fraction
+  scale: 0.5        # Scaling factor
+  shear: 0.0        # Shear degrees
+  perspective: 0.0  # Perspective transformation
+  flipud: 0.0       # Vertical flip probability
+  fliplr: 0.5       # Horizontal flip probability
+  mosaic: 1.0       # Mosaic augmentation probability
+  mixup: 0.0        # MixUp augmentation probability
+  copy_paste: 0.0   # Copy-paste augmentation probability
+  
+  # Training Options
+  single_cls: false
+  save_period: 10   # Save checkpoint every N epochs
+
+# Hyperparameter Tuning Configuration
+hyperparameter_tuning:
+  enabled: false
+  strategy: "Bayesian"  # Options: Bayesian, Random
+  max_jobs: 20
+  max_parallel_jobs: 3
+  objective_metric: "validation:mAP_0.5"
+  objective_type: "Maximize"
+  
+  # Tunable hyperparameters
+  tunable_hyperparameters:
+    lr0:
+      type: "Continuous"
+      min_value: 0.001
+      max_value: 0.1
+    batch_size:
+      type: "Categorical"
+      values: [8, 16, 32]
+    optimizer:
+      type: "Categorical"
+      values: ["SGD", "Adam", "AdamW"]
+    weight_decay:
+      type: "Continuous"
+      min_value: 0.0001
+      max_value: 0.001
+    dropout:
+      type: "Continuous"
+      min_value: 0.0
+      max_value: 0.5
+
+# Distributed Training Configuration
+distributed_training:
+  enabled: false
+  framework: "pytorch"
+  
+# Profiling Configuration
+profiler:
+  enabled: false
+  s3_output_path: "s3://{bucket}/profiling"
+  
+# Debugging Configuration  
+debugger:
+  enabled: false
+  s3_output_path: "s3://{bucket}/debug"
+  
+# Checkpointing Configuration
+checkpointing:
+  enabled: true
+  s3_checkpoint_path: "s3://{bucket}/checkpoints/object-detection"
+  
+# Metrics Configuration
+metrics:
+  - "train:loss"
+  - "validation:loss" 
+  - "validation:mAP_0.5"
+  - "validation:mAP_0.5:0.95"
+  - "validation:precision"
+  - "validation:recall"
+  
+# Early Stopping Configuration
+early_stopping:
+  enabled: true
+  patience: 10
+  min_delta: 0.001
+  monitor_metric: "validation:mAP_0.5"
+
+# Tags
+tags:
+  - Key: "Project"
+    Value: "ObjectDetection"
+  - Key: "Framework"
+    Value: "YOLOv8"
+  - Key: "Environment" 
+    Value: "Development"

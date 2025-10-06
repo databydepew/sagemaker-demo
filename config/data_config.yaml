@@ -1,0 +1,215 @@
+# Data Configuration for Object Detection Pipeline
+
+# Dataset Configuration
+dataset:
+  name: "object-detection-dataset"
+  format: "coco"  # Options: coco, yolo, pascal_voc
+  version: "1.0"
+  
+  # Data Splits
+  splits:
+    train_ratio: 0.8
+    val_ratio: 0.2
+    test_ratio: 0.0  # Optional test set
+    
+  # Image Configuration
+  image:
+    min_width: 32
+    min_height: 32
+    max_width: 4096
+    max_height: 4096
+    allowed_formats: ["jpg", "jpeg", "png", "bmp"]
+    
+  # Annotation Configuration
+  annotations:
+    min_bbox_area: 10  # Minimum bounding box area
+    max_objects_per_image: 100
+    ignore_crowd_annotations: true
+    
+# Data Preprocessing
+preprocessing:
+  # Image Preprocessing
+  image_preprocessing:
+    resize_mode: "keep_aspect_ratio"  # Options: resize, keep_aspect_ratio, pad
+    target_size: [640, 640]
+    normalize: true
+    mean: [0.485, 0.456, 0.406]  # ImageNet means
+    std: [0.229, 0.224, 0.225]   # ImageNet stds
+    
+  # Data Augmentation (applied during training data preparation)
+  augmentation:
+    enabled: true
+    
+    # Geometric Transformations
+    rotation:
+      enabled: true
+      max_degrees: 10
+    
+    scaling:
+      enabled: true
+      scale_range: [0.8, 1.2]
+    
+    translation:
+      enabled: true
+      max_translation: 0.1  # As fraction of image size
+    
+    horizontal_flip:
+      enabled: true
+      probability: 0.5
+    
+    vertical_flip:
+      enabled: false
+      probability: 0.0
+    
+    # Color Transformations
+    brightness:
+      enabled: true
+      brightness_range: [-0.2, 0.2]
+    
+    contrast:
+      enabled: true
+      contrast_range: [0.8, 1.2]
+    
+    saturation:
+      enabled: true
+      saturation_range: [0.8, 1.2]
+    
+    hue:
+      enabled: true
+      hue_range: [-0.1, 0.1]
+    
+    # Noise and Blur
+    gaussian_noise:
+      enabled: false
+      noise_std: 0.01
+    
+    gaussian_blur:
+      enabled: false
+      blur_sigma: [0.1, 2.0]
+
+# Data Validation
+validation:
+  # Image Validation
+  check_image_integrity: true
+  check_image_dimensions: true
+  check_color_channels: true
+  
+  # Annotation Validation
+  check_bbox_validity: true
+  check_category_consistency: true
+  check_annotation_completeness: true
+  
+  # Statistical Validation
+  min_images_per_class: 5
+  max_class_imbalance_ratio: 100  # Max ratio between most and least frequent classes
+  
+# Data Storage
+storage:
+  # Local Storage
+  local:
+    base_path: "./data"
+    cache_processed_data: true
+    cache_size_limit_gb: 10
+    
+  # S3 Storage
+  s3:
+    bucket_name: ""  # Will be auto-populated
+    prefix: "datasets/object-detection"
+    
+    # Upload Configuration
+    upload_parallel: true
+    max_concurrent_uploads: 10
+    multipart_threshold_mb: 64
+    
+    # Access Configuration
+    storage_class: "STANDARD"  # Options: STANDARD, STANDARD_IA, GLACIER
+    server_side_encryption: true
+
+# Data Monitoring
+monitoring:
+  # Data Quality Monitoring
+  data_quality:
+    enabled: true
+    
+    # Metrics to track
+    track_image_statistics: true
+    track_annotation_statistics: true
+    track_class_distribution: true
+    
+  # Data Drift Detection
+  data_drift:
+    enabled: false
+    baseline_dataset: ""  # Path to baseline dataset
+    drift_threshold: 0.05
+    
+# Sample Data Generation
+sample_generation:
+  enabled: true
+  
+  # Sample Dataset Configuration
+  sample_dataset:
+    num_images: 10
+    image_size: [640, 480]
+    num_classes: 3
+    objects_per_image: [1, 5]  # Range of objects per image
+    
+    # Sample Classes
+    classes:
+      - name: "person"
+        color: [255, 0, 0]  # Red
+      - name: "car" 
+        color: [0, 255, 0]  # Green
+      - name: "bike"
+        color: [0, 0, 255]  # Blue
+    
+    # Generation Parameters
+    min_object_size: 50
+    max_object_size: 200
+    avoid_overlap: true
+    
+# Custom Dataset Conversion
+conversion:
+  # YOLO to COCO Conversion
+  yolo_to_coco:
+    class_names_file: "classes.txt"
+    image_extensions: [".jpg", ".jpeg", ".png"]
+    
+  # Pascal VOC to COCO Conversion  
+  pascal_voc_to_coco:
+    annotation_dir: "Annotations"
+    image_dir: "JPEGImages"
+    
+  # Custom Format Conversion
+  custom_format:
+    enabled: false
+    conversion_script: ""  # Path to custom conversion script
+
+# Performance Configuration
+performance:
+  # Data Loading
+  num_workers: 4
+  prefetch_factor: 2
+  pin_memory: true
+  
+  # Batch Processing
+  batch_size: 32
+  shuffle: true
+  drop_last: false
+  
+  # Memory Management
+  max_memory_usage_gb: 8
+  clear_cache_frequency: 100  # Clear cache every N batches
+
+# Debugging and Development
+debug:
+  # Verbose Logging
+  verbose: true
+  log_level: "INFO"  # Options: DEBUG, INFO, WARNING, ERROR
+  
+  # Data Inspection
+  save_sample_visualizations: true
+  max_sample_visualizations: 10
+  
+  # Validation
+  strict_validation: false  # Set to true for production
+  fail_on_warnings: false
