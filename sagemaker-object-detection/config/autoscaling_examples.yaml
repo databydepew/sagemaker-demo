@@ -1,0 +1,312 @@
+# Auto-Scaling Configuration Examples
+# Copy desired configuration to your deployment_config.yaml
+
+# =============================================================================
+# BASIC AUTO-SCALING (Recommended for most users)
+# =============================================================================
+basic_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 1
+      max_capacity: 5
+      
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 100.0  # 100 invocations per minute per instance
+        scale_out_cooldown: 60   # 1 minute
+        scale_in_cooldown: 300   # 5 minutes
+
+# =============================================================================
+# PRODUCTION AUTO-SCALING (Multi-policy with backup scaling)
+# =============================================================================
+production_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 2
+      max_capacity: 20
+      
+      # Primary: Traffic-based scaling
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 80.0
+        scale_out_cooldown: 60
+        scale_in_cooldown: 300
+        disable_scale_in: false
+      
+      # Secondary: CPU protection
+      secondary_policy:
+        enabled: true
+        policy_type: "TargetTrackingScaling"
+        metric_type: "CPUUtilization"
+        target_value: 70.0
+        scale_out_cooldown: 180
+        scale_in_cooldown: 300
+        disable_scale_in: false
+      
+      # Latency protection (scale out only)
+      custom_latency_policy:
+        enabled: true
+        policy_type: "TargetTrackingScaling"
+        metric_type: "ModelLatency"
+        target_value: 2000.0  # 2 second maximum
+        scale_out_cooldown: 60
+        scale_in_cooldown: 600
+        disable_scale_in: true  # Only scale out on high latency
+
+# =============================================================================
+# HIGH-TRAFFIC AUTO-SCALING (Aggressive scaling for burst traffic)
+# =============================================================================
+high_traffic_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 5
+      max_capacity: 50
+      
+      # Fast response to traffic spikes
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 150.0
+        scale_out_cooldown: 30   # Very fast scale out
+        scale_in_cooldown: 600   # Conservative scale in
+        disable_scale_in: false
+      
+      # Step scaling for extreme bursts
+      step_scaling_policy:
+        enabled: true
+        policy_type: "StepScaling"
+        metric_name: "SageMakerVariantInvocationsPerInstance"
+        adjustment_type: "ChangeInCapacity"
+        
+        scale_out_steps:
+          - metric_interval_lower_bound: 0
+            metric_interval_upper_bound: 100
+            scaling_adjustment: 2  # +2 instances for moderate increase
+          - metric_interval_lower_bound: 100
+            metric_interval_upper_bound: 200
+            scaling_adjustment: 5  # +5 instances for high increase
+          - metric_interval_lower_bound: 200
+            scaling_adjustment: 10 # +10 instances for extreme increase
+        
+        scale_in_steps:
+          - metric_interval_upper_bound: 0
+            metric_interval_lower_bound: -50
+            scaling_adjustment: -1  # -1 instance for small decrease
+          - metric_interval_upper_bound: -50
+            scaling_adjustment: -3  # -3 instances for larger decrease
+        
+        cooldown: 300
+
+# =============================================================================
+# COST-OPTIMIZED AUTO-SCALING (Minimize costs, slower response)
+# =============================================================================
+cost_optimized_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 1
+      max_capacity: 3
+      
+      # Conservative scaling
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 200.0  # Higher target to reduce instances
+        scale_out_cooldown: 300  # Slower scale out
+        scale_in_cooldown: 120   # Faster scale in
+        disable_scale_in: false
+      
+      # Scheduled scaling for predictable patterns
+      advanced:
+        scheduled_scaling:
+          enabled: true
+          schedules:
+            - name: "night_scale_down"
+              min_capacity: 1
+              max_capacity: 1
+              desired_capacity: 1
+              start_time: "2024-01-01T22:00:00Z"
+              recurrence: "0 22 * * *"  # 10 PM daily
+            
+            - name: "morning_scale_up"
+              min_capacity: 1
+              max_capacity: 3
+              desired_capacity: 2
+              start_time: "2024-01-01T08:00:00Z"  
+              recurrence: "0 8 * * MON-FRI"  # 8 AM weekdays
+
+# =============================================================================
+# LATENCY-CRITICAL AUTO-SCALING (Real-time applications)
+# =============================================================================
+latency_critical_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 3  # Always maintain minimum instances
+      max_capacity: 25
+      
+      # Latency-based primary scaling
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "ModelLatency"
+        target_value: 1000.0  # 1 second maximum
+        scale_out_cooldown: 30   # Immediate response
+        scale_in_cooldown: 600   # Very conservative scale in
+        disable_scale_in: false
+      
+      # Invocation backup scaling
+      secondary_policy:
+        enabled: true
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 60.0   # Lower target for better performance
+        scale_out_cooldown: 60
+        scale_in_cooldown: 300
+        disable_scale_in: false
+      
+      # Pre-warming during business hours
+      advanced:
+        scheduled_scaling:
+          enabled: true
+          schedules:
+            - name: "business_hours_prewarm"
+              min_capacity: 8
+              max_capacity: 25
+              desired_capacity: 10
+              start_time: "2024-01-01T07:30:00Z"
+              recurrence: "30 7 * * MON-FRI"  # 7:30 AM weekdays
+
+# =============================================================================
+# BATCH PROCESSING AUTO-SCALING (Scheduled workloads)
+# =============================================================================
+batch_processing_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 1
+      max_capacity: 15
+      
+      # CPU-based scaling for batch workloads
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "CPUUtilization"
+        target_value: 80.0   # Higher CPU utilization for batch
+        scale_out_cooldown: 180  # Allow time for processing
+        scale_in_cooldown: 300
+        disable_scale_in: false
+      
+      # Scheduled scaling for batch windows
+      advanced:
+        scheduled_scaling:
+          enabled: true
+          schedules:
+            - name: "batch_processing_window"
+              min_capacity: 5
+              max_capacity: 15
+              desired_capacity: 10
+              start_time: "2024-01-01T02:00:00Z"
+              end_time: "2024-01-01T06:00:00Z"
+              recurrence: "0 2 * * *"  # 2 AM daily
+            
+            - name: "maintenance_scale_down"
+              min_capacity: 1
+              max_capacity: 2
+              desired_capacity: 1
+              start_time: "2024-01-01T06:30:00Z"
+              recurrence: "30 6 * * *"  # 6:30 AM daily
+
+# =============================================================================
+# DEVELOPMENT/TESTING AUTO-SCALING (Minimal scaling for dev environments)
+# =============================================================================
+development_autoscaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 1
+      max_capacity: 2  # Limit for cost control
+      
+      # Simple policy for development
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 50.0   # Lower target for testing
+        scale_out_cooldown: 600  # Slow scaling for dev
+        scale_in_cooldown: 300
+        disable_scale_in: false
+
+# =============================================================================
+# CUSTOM STEP SCALING EXAMPLE (Fine-grained control)
+# =============================================================================
+custom_step_scaling:
+  endpoint:
+    auto_scaling:
+      enabled: true
+      min_capacity: 2
+      max_capacity: 20
+      
+      # Primary target tracking
+      primary_policy:
+        policy_type: "TargetTrackingScaling"
+        metric_type: "SageMakerVariantInvocationsPerInstance"
+        target_value: 100.0
+        scale_out_cooldown: 60
+        scale_in_cooldown: 300
+      
+      # Custom step scaling for fine control
+      step_scaling_policy:
+        enabled: true
+        policy_type: "StepScaling"
+        metric_name: "SageMakerVariantInvocationsPerInstance"
+        adjustment_type: "ChangeInCapacity"
+        
+        # Detailed scale-out steps
+        scale_out_steps:
+          - metric_interval_lower_bound: 0
+            metric_interval_upper_bound: 25
+            scaling_adjustment: 1    # Light traffic: +1
+          - metric_interval_lower_bound: 25  
+            metric_interval_upper_bound: 75
+            scaling_adjustment: 2    # Medium traffic: +2
+          - metric_interval_lower_bound: 75
+            metric_interval_upper_bound: 150
+            scaling_adjustment: 3    # Heavy traffic: +3
+          - metric_interval_lower_bound: 150
+            scaling_adjustment: 5    # Extreme traffic: +5
+        
+        # Conservative scale-in steps
+        scale_in_steps:
+          - metric_interval_upper_bound: 0
+            metric_interval_lower_bound: -10
+            scaling_adjustment: -1   # Small decrease: -1
+          - metric_interval_upper_bound: -10
+            metric_interval_lower_bound: -30
+            scaling_adjustment: -2   # Medium decrease: -2
+          - metric_interval_upper_bound: -30
+            scaling_adjustment: -3   # Large decrease: -3
+        
+        cooldown: 300
+
+# =============================================================================
+# USAGE INSTRUCTIONS
+# =============================================================================
+
+# To use any of these configurations:
+# 1. Copy the desired configuration section
+# 2. Paste it into your deployment_config.yaml file
+# 3. Replace the existing endpoint.auto_scaling section
+# 4. Adjust values as needed for your specific use case
+# 5. Deploy using: python scripts/deploy_model.py --training-job <job-name>
+
+# Example deployment command:
+# python scripts/manage_autoscaling.py --endpoint-name my-endpoint setup
+
+# Monitor scaling:
+# python scripts/manage_autoscaling.py --endpoint-name my-endpoint status
+
+# Generate report:
+# python scripts/manage_autoscaling.py --endpoint-name my-endpoint report
