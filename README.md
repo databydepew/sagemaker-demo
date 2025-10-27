@@ -1,5 +1,7 @@
 # SageMaker Object Detection Pipeline
 
+<!-- Verification test: access and lint check successful -->
+
 A comprehensive end-to-end AWS SageMaker pipeline for training object detection models using Docker containers.
 
 ## Overview
