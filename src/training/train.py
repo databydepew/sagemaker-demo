@@ -183,43 +183,15 @@ class SageMakerYOLOTrainer:
             'dropout': self.hyperparameters.get('dropout', 0.0),
         }
         
-        # Optimizer parameters
-        if 'lr0' in self.hyperparameters:
-            train_config['lr0'] = self.hyperparameters['lr0']
-        if 'lrf' in self.hyperparameters:
-            train_config['lrf'] = self.hyperparameters['lrf']
-        if 'momentum' in self.hyperparameters:
-            train_config['momentum'] = self.hyperparameters['momentum']
-        if 'weight_decay' in self.hyperparameters:
-            train_config['weight_decay'] = self.hyperparameters['weight_decay']
-        
-        # Augmentation parameters
-        if 'hsv_h' in self.hyperparameters:
-            train_config['hsv_h'] = self.hyperparameters['hsv_h']
-        if 'hsv_s' in self.hyperparameters:
-            train_config['hsv_s'] = self.hyperparameters['hsv_s']
-        if 'hsv_v' in self.hyperparameters:
-            train_config['hsv_v'] = self.hyperparameters['hsv_v']
-        if 'degrees' in self.hyperparameters:
-            train_config['degrees'] = self.hyperparameters['degrees']
-        if 'translate' in self.hyperparameters:
-            train_config['translate'] = self.hyperparameters['translate']
-        if 'scale' in self.hyperparameters:
-            train_config['scale'] = self.hyperparameters['scale']
-        if 'shear' in self.hyperparameters:
-            train_config['shear'] = self.hyperparameters['shear']
-        if 'perspective' in self.hyperparameters:
-            train_config['perspective'] = self.hyperparameters['perspective']
-        if 'flipud' in self.hyperparameters:
-            train_config['flipud'] = self.hyperparameters['flipud']
-        if 'fliplr' in self.hyperparameters:
-            train_config['fliplr'] = self.hyperparameters['fliplr']
-        if 'mosaic' in self.hyperparameters:
-            train_config['mosaic'] = self.hyperparameters['mosaic']
-        if 'mixup' in self.hyperparameters:
-            train_config['mixup'] = self.hyperparameters['mixup']
-        if 'copy_paste' in self.hyperparameters:
-            train_config['copy_paste'] = self.hyperparameters['copy_paste']
+        optional_params = [
+            'lr0', 'lrf', 'momentum', 'weight_decay',
+            'hsv_h', 'hsv_s', 'hsv_v', 'degrees', 'translate',
+            'scale', 'shear', 'perspective', 'flipud', 'fliplr',
+            'mosaic', 'mixup', 'copy_paste'
+        ]
+        for param in optional_params:
+            if param in self.hyperparameters:
+                train_config[param] = self.hyperparameters[param]
         
         # Multi-GPU training
         if self.num_gpus > 1:
