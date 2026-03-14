@@ -36,6 +36,11 @@ tensorboard>=2.13.0
 wandb>=0.15.0
 prometheus-client>=0.17.0
 
+# GCP and Vertex AI
+kfp>=2.7.0
+google-cloud-storage>=2.14.0
+google-cloud-aiplatform>=1.38.0
+
 # Configuration and utilities
 PyYAML>=6.0
 tqdm>=4.65.0
